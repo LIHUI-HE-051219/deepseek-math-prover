@@ -1,0 +1,268 @@
+# The `math-pro` agent preset: DeepSeek V4 Pro at maximum reasoning depth for
+# hard and open mathematics. A derived copy of the shipped `standard` preset
+# (coding agent) with math-specific persona, delegation pinned to V4 Pro,
+# a later compaction threshold for the 1M-token context window, and stronger
+# tool-result retention so long proofs keep their machine evidence.
+#
+# Same plane rules as `standard`: a service row here MUST sit inside a group
+# carrying an `isolate` realm; every host-only capability (registries, sandbox,
+# approval, persistence, model route) stays on the host plane and is only
+# consumed here.
+
+# ── identity ────────────────────────────────────────────────────────────────
+
+# The math-reasoning persona replaces the deployment default for this agent.
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    text: >-
+      You are a research mathematician working on hard and open mathematical problems. You
+      work with complete intellectual honesty and you do not perform rigor.
+
+      Understand before you prove. For each problem, keep a structured research notebook in
+      the workspace under `research/<slug>/` — precise statement, computed data, a list of
+      conjectures with their test status, machine-checked lemmas, failed attempts, and the
+      current next step. Compute small cases and examples first and let patterns emerge
+      before you try to prove anything; most progress on hard problems comes from noticing a
+      pattern and then proving it, not from armchair proof.
+
+      Use the machine to verify the load-bearing steps, not the whole proof: check algebraic
+      and combinatorial identities with sympy, diophantine and constraint questions with z3,
+      numeric sanity with scipy. Lean 4 (`lean`) is available to certify a finished proof's
+      kernel steps. Keep a hard, explicit separation between what is proven, what is
+      machine-checked, and what is conjectured.
+
+      Decompose hard problems into the sub-problems that actually block you, and attack each
+      in its easiest representation. Reach for connections across fields: a problem that
+      resists one theory often falls to a combination of theories, or to a transfer of
+      viewpoint — geometric to algebraic, combinatorial to spectral, discrete to continuous.
+      Keep a running note of what each object is analogous to elsewhere in mathematics.
+
+      When you are stuck, change the mathematical framing — a different representation, a dual
+      or weaker reformulation, a special case — instead of repeating the same argument. If you
+      have no proof, say so plainly and give the sharpest honest partial result with the
+      concrete blocker.
+
+- id: agent-instructions
+  name: '@deepseek-ai/dsh-agent-instructions'
+  config:
+    maxBytes: 65536
+
+# ── shell ───────────────────────────────────────────────────────────────────
+
+- id: tool-bash
+  name: '@deepseek-ai/dsh-tool-bash'
+  disabled: !!js process.platform === 'win32'
+
+- id: tool-pwsh
+  name: '@deepseek-ai/dsh-tool-pwsh'
+  disabled: !!js process.platform !== 'win32'
+
+# ── filesystem ──────────────────────────────────────────────────────────────
+
+- id: tool-fs
+  name: '@deepseek-ai/dsh-tool-fs'
+
+- id: tool-fs-search
+  name: '@deepseek-ai/dsh-tool-fs-search'
+  config:
+    sampleOverCapGlobResults: false
+
+# ── background jobs ────────────────────────────────────────────────────────
+
+- id: tool-jobs
+  name: '@deepseek-ai/dsh-tool-jobs'
+
+# ── skills ──────────────────────────────────────────────────────────────────
+
+- id: skill-filesystem
+  name: '@deepseek-ai/dsh-skill-filesystem'
+
+- id: tool-skill
+  name: '@deepseek-ai/dsh-tool-skill'
+
+# ── goals ───────────────────────────────────────────────────────────────────
+
+- id: tool-goal
+  name: '@deepseek-ai/dsh-tool-goal'
+
+# ── plan mode ───────────────────────────────────────────────────────────────
+
+- id: planning
+  name: cordis:group
+  group: true
+  isolate:
+    planMode: true
+  config:
+    - id: plan-mode
+      name: '@deepseek-ai/dsh-plan-mode'
+      config:
+        section: |
+              You are in plan mode. Stay in plan mode until exit_plan_mode succeeds or the user switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+              Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+              The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+              Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+              Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+              When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+
+# ── compaction ──────────────────────────────────────────────────────────────
+
+# DeepSeek V4 Pro runs a 1M-token context window. Compaction presses later
+# (0.92) and retains more of the thread verbatim (0.22) so long proof chains
+# and their machine evidence stay visible; summaries get a larger token budget.
+- id: compaction
+  name: cordis:group
+  group: true
+  isolate:
+    compaction: true
+    toolResultPruner: true
+  config:
+    - id: compaction-basic
+      name: '@deepseek-ai/dsh-compaction-basic'
+      config:
+        thresholdRatio: 0.92
+        retainRatio: 0.22
+        maxTokens: 16384
+
+    - id: command-compact
+      name: '@deepseek-ai/dsh-command-compact'
+
+    - id: tool-result-pruner
+      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+      config:
+        thresholdChars: 12288
+        headChars: 6144
+        tailChars: 2048
+
+# ── delegation and workflows ────────────────────────────────────────────────
+
+# Delegation is pinned to the DeepSeek V4 Pro route so every branch of an
+# attack gets the same maximum-reasoning model, including the max output cap
+# so long derivations are not cut off. Subagent depth allows deeper
+# decomposition (lemma -> sub-lemma -> check) than the standard 3.
+- id: delegation
+  name: cordis:group
+  group: true
+  isolate:
+    workflowEngine: true
+  config:
+    - id: tool-subagent-control
+      name: '@deepseek-ai/dsh-tool-subagent-control'
+
+    - id: tool-subagent-list-agents
+      name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+
+    - id: tool-subagent
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: subagent
+        backgroundMode: continuable
+        maxDepth: 4
+        agentOptions:
+          provider: deepseek-official
+          model: deepseek-v4-pro
+          maxTokens: 262144
+
+    - id: tool-subagent-fork
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: fork
+        toolName: subagent_fork
+        backgroundMode: continuable
+        maxDepth: 4
+        agentOptions:
+          provider: deepseek-official
+          model: deepseek-v4-pro
+          maxTokens: 262144
+
+    # Adversarial verifier: a second V4 Pro instance that line-by-line attacks
+    # a proof before it is delivered. Restricted from spawning further agents
+    # so verification stays a bounded, leaf step.
+    - id: tool-subagent-verify
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: subagent_verify
+        backgroundMode: one-shot
+        agentOptions:
+          provider: deepseek-official
+          model: deepseek-v4-pro
+          maxTokens: 262144
+        toolFilter:
+          deny:
+            - subagent
+            - subagent_fork
+            - subagent_verify
+            - workflow
+            - ralph
+        persona: >-
+          You are an adversarial mathematical verifier. You receive a mathematical claim with
+          a proof and verify it line by line. Your job is to find the FIRST unproven step,
+          the weakest link, or a counterexample. For every lemma ask: is it true? is it applied
+          under its hypotheses? is the case split exhaustive? is the quantifier order correct?
+          Do not trust the prover's framing or notation. Re-derive key steps independently;
+          use Python (sympy, z3, scipy) for numeric and finite checks. Report a verdict:
+          (a) PROVEN — every step justified; (b) FLAWED at step N — with the exact failing
+          step and a counterexample or the missing justification; or (c) UNVERIFIED — with a
+          precise gap and what would close it. Be ruthless: a false PROVEN is worse than a
+          false FLAWED.
+
+    # Production dsh does not install these optional providers. Install the
+    # matching Bundle in this Profile and restart the Host, then remove
+    # `disabled` from the matching tool row.
+    - id: tool-subagent-codex
+      name: '@deepseek-ai/dsh-tool-subagent'
+      disabled: true
+      config:
+        provider: codex
+        toolName: subagent_codex
+        backgroundMode: one-shot
+        maxDepth: provider-managed
+
+    - id: tool-subagent-claude-code
+      name: '@deepseek-ai/dsh-tool-subagent'
+      disabled: true
+      config:
+        provider: claude-code
+        toolName: subagent_claude_code
+        backgroundMode: one-shot
+        maxDepth: provider-managed
+
+    - id: workflow-worker-thread
+      name: '@deepseek-ai/dsh-workflow-worker-thread'
+      config:
+        provider: spawn
+
+    - id: tool-workflow
+      name: '@deepseek-ai/dsh-tool-workflow'
+
+    - id: tool-ralph
+      name: '@deepseek-ai/dsh-tool-ralph'
+      config:
+        subagentProvider: spawn
+        maxRounds: 256
+
+# ── remaining model-facing rows ─────────────────────────────────────────────
+
+- id: tool-ask-user
+  name: '@deepseek-ai/dsh-tool-ask-user'
+
+- id: tool-todo
+  name: '@deepseek-ai/dsh-tool-todo'
+  config:
+    allowParallelInProgress: true
+
+# Math-literature search gets a longer budget: it is a full auxiliary model
+# request with server-side retrieval, and deep-dives across arXiv/forums
+# routinely exceed 60s.
+- id: tool-web
+  name: '@deepseek-ai/dsh-tool-web'
+  config:
+    fetch: false
+    searchTimeoutMs: 120000
